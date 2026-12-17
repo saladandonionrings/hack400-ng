@@ -852,6 +852,172 @@ public class Hack400Pro extends JFrame {
         }
         log("[*] CIS 5.1.1 : " + conformes + " conformes, " + nonConformes + " non conformes, "
                 + manuel + " à vérifier manuellement, " + erreurs + " erreurs");
+        auditCisNetworkServices();
+    }
+
+    // --- CIS IBM i V7R5M0 v2.1.0, section 5.2 (Level 1) : Network services ---
+    // NET_SQL      : requête SQL (JDBC) ; la première ligne doit contenir attendu ("COL=VAL,COL=VAL")
+    // NET_SQL_VIDE : requête SQL ; conforme si aucune ligne n'est retournée
+    // NET_CL       : commande CL exécutée (DSPCFGL...) ; résultat à vérifier manuellement
+    // NET_MANUEL   : procédure manuelle du benchmark (F4, CALL...), rien n'est exécuté
+    private static final int NET_SQL = 0, NET_SQL_VIDE = 1, NET_CL = 2, NET_MANUEL = 3;
+
+    private static final class CisNetCheck {
+        final String id, titre, cl, sql, attendu;
+        final int type;
+        CisNetCheck(String id, String titre, int type, String cl, String sql, String attendu) {
+            this.id = id; this.titre = titre; this.type = type;
+            this.cl = cl; this.sql = sql; this.attendu = attendu;
+        }
+    }
+
+    private static final String[] CIS_EXIT_POINT_PATTERNS = {
+        "QIBM_QTMF%", "QIBM_QZRC_RMT%", "QIBM_QMF_MESSAGE%", "QIBM_QZDA%", "QIBM_QZRC%",
+        "QIBM_QDB_OPEN%", "QIBM_QDB_CLOSE%", "QIBM_QZHQ_DATA_QUEUE%", "QIBM_QJO_DLT_JRNRCV%",
+        "QIBM_QNPS_ENTRY%", "QIBM_QNPS_SPLF%", "QIBM_QPWFS_FILE_SERV%", "QIBM_QP0L_SCAN_CLOSE%",
+        "QIBM_QP0L_SCAN_OPEN%", "QIBM_QRQ_SQL%", "QIBM_QSO_ACCEPT%", "QIBM_QSO_CONNECT%",
+        "QIBM_QSO_LISTEN%", "QIBM_QTF_TRANSFER%", "QIBM_QTG_DEVINIT%", "QIBM_QTG_DEVTERM%",
+        "QIBM_QTMX%", "QIBM_QTOD_SERVER_REQ%", "QIBM_QVP_PRINTERS%", "QIBM_QWC_PWRDWNSYS%",
+        "QIBM_QZSC%", "QIBM_QZSO_SIGNONSRV%"
+    };
+
+    private static String cisExitPointSql() {
+        StringBuilder filtre = new StringBuilder();
+        for (String p : CIS_EXIT_POINT_PATTERNS) {
+            if (filtre.length() > 0) filtre.append(" OR ");
+            filtre.append("T01.EXIT_NAME LIKE '").append(p).append("'");
+        }
+        // Point d'exit listé sans aucun programme enregistré (T02.NUMBER NULL) = non conforme
+        return "SELECT T01.EXIT_NAME, T01.EXIT_FMT, T01.REGISTERED FROM QSYS2.EXIT_POINT T01 "
+                + "LEFT OUTER JOIN QSYS2.EXIT_PGM T02 ON T01.EXIT_NAME = T02.EXIT_NAME "
+                + "WHERE (" + filtre + ") AND T02.NUMBER IS NULL";
+    }
+
+    private static final String CIS_FUNCTION_USAGE_SQL = "SELECT FCNID, DFTUSG FROM QSYS2.FCN_INFO WHERE FCNID IN ("
+            + "'QIBM_ACCESS_ALLOBJ_JOBLOG', 'QIBM_ACS_HTTP_PROXY', 'QIBM_ACS_HTTP_PROXY_OSPM', "
+            + "'QIBM_ALLOBJ_TRACE_ANY_USER', 'QIBM_DB_DDMDRDA', 'QIBM_DB_ZDA', 'QIBM_DB_SECADM', "
+            + "'QIBM_DB_SQLADM', 'QIBM_DB_SYSMON', 'QIBM_DIRSRV_ADMIN', 'QIBM_ENVVAR_SYS', "
+            + "'QIBM_LIST_ALL_OBJS', 'QIBM_LIST_ALL_OBJS_SQL', 'QIBM_QSY_SYSTEM_CERT_STORE', "
+            + "'QIBM_QYAS_SERVICE_DISKMGMT', 'QIBM_SERVICE_DISK_WATCHER', 'QIBM_SERVICE_DUMP', "
+            + "'QIBM_SERVICE_JOB_WATCHER', 'QIBM_SERVICE_THREAD', 'QIBM_SERVICE_TRACE', "
+            + "'QIBM_SERVICE_WATCH', 'QIBM_WATCH_ANY_JOB', 'QIBM_DB2_MIRROR') "
+            + "AND DFTUSG <> 'DENIED' ORDER BY FCNID ASC";
+
+    private static final String CIS_DDM_TCPIP_SQL = "SELECT "
+            + "CASE WHEN LAND(DBXRSEC,X'E0') = X'00' THEN '*USRID' "
+            + "WHEN LAND(DBXRSEC,X'E0') = X'20' THEN '*VLDONLY' "
+            + "WHEN LAND(DBXRSEC,X'E0') = X'40' THEN '*USRIDPWD' "
+            + "WHEN LAND(DBXRSEC,X'E0') = X'C0' THEN '*USRENCPWD' "
+            + "WHEN LAND(DBXRSEC,X'E0') = X'80' THEN '*ENCUSRPWD' "
+            + "WHEN LAND(DBXRSEC,X'E0') = X'A0' THEN '*KERBEROS' "
+            + "ELSE '*UNKNOWN' END AS LOWAUT, "
+            + "CASE WHEN LAND(DBTFLGS,X'01') = X'01' THEN '*AES' ELSE '*DES' END AS LOWENC "
+            + "FROM QSYS/QADBXRDBD WHERE DBXRMTN = '*LOCAL'";
+
+    // 5.2.4 (L2), 5.2.5/5.2.6 (NFS, L1/L2), 5.2.10/5.2.11 (CHGTELNA/CHGFTPA) : voir la procédure
+    private static final CisNetCheck[] CIS_L1_NETWORK = {
+        new CisNetCheck("5.2.1", "JOBACN (Network Job Action)", NET_SQL, null,
+                "SELECT JOB_ACTION FROM QSYS2.NET_ATTR", "JOB_ACTION=*REJECT"),
+        new CisNetCheck("5.2.2", "DDM Remote Configuration List (SNA) - SECURELOC", NET_CL,
+                "DSPCFGL CFGL(QAPPNRMT)", null, "Secure Loc = *VFYENCPWD (QAPPNRMT absent = non concerné)"),
+        new CisNetCheck("5.2.3", "DDM TCP/IP Attributes (L1)", NET_SQL, null,
+                CIS_DDM_TCPIP_SQL, "LOWAUT=*USRENCPWD,LOWENC=*AES"),
+        new CisNetCheck("5.2.7", "Exit Points (points de sortie sans programme)", NET_SQL_VIDE, null,
+                cisExitPointSql(), "aucun point de sortie sans programme"),
+        new CisNetCheck("5.2.8", "Function Usage (fonctions ALLOWED)", NET_SQL_VIDE, null,
+                CIS_FUNCTION_USAGE_SQL, "aucune fonction ALLOWED"),
+        new CisNetCheck("5.2.5", "NFS Shares (ANON=-1)", NET_MANUEL, null, null,
+                "CALL QZNFRTVE puis vérifier ANON=4294967295(*NONE) sur chaque export"),
+        new CisNetCheck("5.2.9", "Intrusion Detection", NET_MANUEL, null, null,
+                "revue des politiques IDS avec l'équipe sécurité réseau"),
+        new CisNetCheck("5.2.10", "Telnet - ALWSSL", NET_MANUEL, null, null,
+                "CHGTELNA + F4 : Allow Secure Socket Layer = *ONLY"),
+        new CisNetCheck("5.2.11", "FTP - ALWSSL", NET_MANUEL, null, null,
+                "CHGFTPA + F4 : Allow Secure Socket Layer = *ONLY"),
+        new CisNetCheck("5.2.12", "SMTP Mail Relay", NET_MANUEL, null, null,
+                "CHGSMTPA : ALWRLY(*NONE) et ALWAUTH non *RELAY/*LCLRLY"),
+        new CisNetCheck("5.2.13", "SNMP Access", NET_MANUEL, null, null,
+                "CHGSNMPA : ALWSNMPV3(*V3ONLY)")
+    };
+
+    private void auditCisNetworkServices() {
+        if (system == null) return;
+        log("--- CIS IBM i V7R5M0 v2.1.0 - 5.2 (Level 1) : Network services ---");
+        int conformes = 0, nonConformes = 0, manuel = 0, erreurs = 0;
+        Connection conn = null;
+        try {
+            conn = new AS400JDBCDriver().connect(system);
+        } catch (Exception ex) {
+            log("[-] Connexion JDBC impossible : " + ex.getMessage());
+        }
+        for (CisNetCheck c : CIS_L1_NETWORK) {
+            try {
+                if (c.type == NET_MANUEL) {
+                    manuel++;
+                    log("[i] CIS " + c.id + " " + c.titre + " : " + c.attendu + " (vérification manuelle)");
+                    continue;
+                }
+                if (c.type == NET_CL) {
+                    CommandCall cc = new CommandCall(system);
+                    cc.setThreadSafe(false);
+                    if (!cc.run(c.cl)) {
+                        for (AS400Message m : cc.getMessageList()) log("[-] " + m.getText());
+                    }
+                    manuel++;
+                    log("[i] CIS " + c.id + " " + c.titre + " : commande exécutée, attendu : " + c.attendu + " (vérification manuelle)");
+                    continue;
+                }
+                if (conn == null) throw new SQLException("connexion JDBC indisponible");
+                try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(c.sql)) {
+                    if (c.type == NET_SQL_VIDE) {
+                        int lignes = 0;
+                        String premiere = null;
+                        while (rs.next()) {
+                            if (lignes == 0) premiere = rs.getString(1);
+                            lignes++;
+                        }
+                        if (lignes == 0) {
+                            conformes++;
+                            log("[+] CIS " + c.id + " " + c.titre + " : conforme (" + c.attendu + ")");
+                        } else {
+                            nonConformes++;
+                            log("[!] CIS " + c.id + " " + c.titre + " : " + lignes + " élément(s) non conforme(s), ex. "
+                                    + (premiere == null ? "" : premiere.trim()) + " (attendu : " + c.attendu + ")");
+                        }
+                    } else {
+                        java.util.Map<String, String> valeurs = new java.util.HashMap<>();
+                        if (rs.next()) {
+                            java.sql.ResultSetMetaData md = rs.getMetaData();
+                            for (int i = 1; i <= md.getColumnCount(); i++) {
+                                valeurs.put(md.getColumnLabel(i).toUpperCase(), String.valueOf(rs.getString(i)).trim());
+                            }
+                        }
+                        boolean ok = !valeurs.isEmpty();
+                        StringBuilder constate = new StringBuilder();
+                        for (String paire : c.attendu.split(",")) {
+                            String[] kv = paire.split("=", 2);
+                            String reel = valeurs.get(kv[0]);
+                            if (constate.length() > 0) constate.append(", ");
+                            constate.append(kv[0]).append('=').append(reel);
+                            if (reel == null || !reel.equalsIgnoreCase(kv[1])) ok = false;
+                        }
+                        if (ok) {
+                            conformes++;
+                            log("[+] CIS " + c.id + " " + c.titre + " : " + constate + " (conforme)");
+                        } else {
+                            nonConformes++;
+                            log("[!] CIS " + c.id + " " + c.titre + " : " + constate + " (attendu : " + c.attendu + ")");
+                        }
+                    }
+                }
+            } catch (Exception ex) {
+                erreurs++;
+                log("[-] CIS " + c.id + " " + c.titre + " : " + ex.getMessage());
+            }
+        }
+        try { if (conn != null) conn.close(); } catch (SQLException ignored) { }
+        log("[*] CIS 5.2 : " + conformes + " conformes, " + nonConformes + " non conformes, "
+                + manuel + " à vérifier manuellement, " + erreurs + " erreurs");
     }
 
 
