@@ -925,6 +925,77 @@ public class Hack400Pro extends JFrame {
 
     // 5.2.4 (L2), 5.2.5/5.2.6 (NFS, L1/L2), 5.2.10/5.2.11 (CHGTELNA/CHGFTPA) : voir la procédure
     private static final CisNetCheck[] CIS_L1_NETWORK = {
+        // 4 User profiles (L1) : SQL QSYS2.OBJ_PRIV / GROUPLIST / USER_INFO, CL PRTUSRPRF, reste manuel
+        new CisNetCheck("4.1", "*USRPRF : *PUBLIC = *EXCLUDE (sauf QDBSHR, QDBSHRDO, QTMPLPD)", NET_SQL_VIDE, null,
+                "SELECT SYS_ONAME, OBJTYPE, USER_NAME, OBJ_AUTH FROM QSYS2.OBJ_PRIV WHERE OBJTYPE = '*USRPRF' "
+                        + "AND SYS_ONAME NOT IN ('QDBSHR', 'QDBSHRDO', 'QTMPLPD') "
+                        + "AND USER_NAME = '*PUBLIC' AND OBJ_AUTH <> '*EXCLUDE'",
+                "aucun profil *USRPRF autorisé pour *PUBLIC"),
+        new CisNetCheck("4.2", "*USRPRF : pas d'autorisation privée (hors propriétaire, profils de groupe)", NET_SQL_VIDE, null,
+                "SELECT T01.SYS_ONAME, T01.OBJTYPE, T01.USER_NAME, T01.OBJ_AUTH FROM QSYS2.OBJ_PRIV T01 "
+                        + "LEFT OUTER JOIN QSYS2.GROUPLIST T02 ON T01.SYS_ONAME = T02.GROUPNAME "
+                        + "WHERE T01.OBJTYPE = '*USRPRF' AND T01.SYS_ONAME <> T01.USER_NAME "
+                        + "AND T01.USER_NAME <> T01.OWNER AND T01.USER_NAME <> '*PUBLIC' AND T02.USERNAME IS NULL "
+                        + "AND T01.SYS_ONAME NOT IN ('QGATEQSNADS', 'QMQMQMQMADM', 'QMSFQTCP', "
+                        + "'QSPLJOBQSPL', 'QTCPQMSF', 'QTMHHTTPQCLUSTER')",
+                "aucune autorisation privée sur *USRPRF"),
+        new CisNetCheck("4.2b", "*USRPRF de groupe : membres sans autorité au-delà de USER DEF", NET_SQL_VIDE, null,
+                "SELECT T01.SYS_ONAME, T01.OBJTYPE, T01.USER_NAME, T01.OBJ_AUTH, T01.OBJEXIST, T01.OBJALTER, T01.OBJREF "
+                        + "FROM QSYS2.OBJ_PRIV T01 LEFT OUTER JOIN QSYS2.GROUPLIST T02 ON T01.SYS_ONAME = T02.GROUPNAME "
+                        + "WHERE T01.OBJTYPE = '*USRPRF' AND T01.SYS_ONAME <> T01.USER_NAME "
+                        + "AND T01.USER_NAME <> T01.OWNER AND T01.USER_NAME <> '*PUBLIC' "
+                        + "AND T01.USER_NAME = T02.USERNAME AND T01.OBJEXIST || T01.OBJALTER || T01.OBJREF <> 'NONONO'",
+                "membres de groupe : USER DEF (OBJOPR, OBJMGT, READ, ADD, UPD, DLT) seulement, pas de *EXECUTE"),
+        new CisNetCheck("4.3", "*USRPRF : propriétaire QSECOFR (QSYS pour IBM, exceptions QAUTPROF/QRDARS400/QTIVOLI)", NET_SQL_VIDE, null,
+                "SELECT SYS_ONAME, OBJTYPE, OWNER FROM QSYS2.OBJ_PRIV WHERE OBJTYPE = '*USRPRF' "
+                        + "AND USER_NAME = '*PUBLIC' AND OWNER NOT IN ('QSECOFR', 'QSYS') "
+                        + "AND NOT (SYS_ONAME = 'QFAXMSF' AND OWNER = 'QAUTPROF') "
+                        + "AND NOT (SYS_ONAME LIKE 'QRDARS400%' AND OWNER = 'QRDARS400') "
+                        + "AND NOT (SYS_ONAME IN ('QTIVOLI', 'QTIVROOT', 'QTIVUSER') AND OWNER = 'QTIVOLI')",
+                "propriétaires conformes"),
+        new CisNetCheck("4.4", "Administrateurs : autorités spéciales (SPCAUT) au strict nécessaire", NET_CL,
+                "PRTUSRPRF SELECT(*SPCAUT) SPCAUT(*ALL)", null,
+                "spool QPSECUSR : seuls les administrateurs attendus ont des autorités spéciales (profils IBM exclus)"),
+        new CisNetCheck("4.5", "Action auditing (AUDLVL *CMD) des administrateurs", NET_MANUEL, null, null,
+                "DSPUSRPRF de chaque admin (TYPE(*BASIC)) : AUDLVL contient *CMD, sinon CHGUSRAUD AUDLVL(*CMD)"),
+        new CisNetCheck("4.6", "Mots de passe par défaut (DFTPWD = YES)", NET_SQL_VIDE, null,
+                "SELECT AUTHORIZATION_NAME, STATUS, DFTPWD, PWDEXP FROM QSYS2.USER_INFO WHERE DFTPWD = 'YES'",
+                "aucun profil à mot de passe par défaut"),
+        new CisNetCheck("4.7", "Profils inactifs depuis plus de 90 jours (actifs)", NET_SQL_VIDE, null,
+                "SELECT AUTHORIZATION_NAME, STATUS, LASTUSED, TIMESTAMP FROM QSYS2.USER_INFO "
+                        + "WHERE AUTHORIZATION_NAME NOT LIKE 'Q%' AND STATUS = '*ENABLED' "
+                        + "AND TIMESTAMP <= CURRENT DATE - 90 DAYS "
+                        + "AND (LASTUSED IS NULL OR LASTUSED <= CURRENT DATE - 90 DAYS)",
+                "aucun profil activé inactif depuis 90 jours"),
+        new CisNetCheck("4.8", "Profils à mot de passe non expirant (PWDEXPITV = *NOMAX)", NET_SQL_VIDE, null,
+                "SELECT AUTHORIZATION_NAME, STATUS, PWDEXPITV, LASTUSED FROM QSYS2.USER_INFO "
+                        + "WHERE PWDEXPITV = -1 AND NO_PASSWORD_INDICATOR = 'NO'",
+                "aucun profil interactif en *NOMAX (comptes de service à exclure à la main)"),
+        new CisNetCheck("4.9", "Profils avec accès ligne de commande (LMTCPB <> *YES)", NET_SQL_VIDE, null,
+                "SELECT AUTHORIZATION_NAME, STATUS, LIMIT_CAPABILITIES, SPECIAL_AUTHORITIES FROM QSYS2.USER_INFO "
+                        + "WHERE LIMIT_CAPABILITIES <> '*YES' AND AUTHORIZATION_NAME NOT LIKE 'Q%'",
+                "profils limités à *YES (administrateurs à revoir à la main)"),
+        new CisNetCheck("4.10", "Profils IBM : valeurs modifiées par rapport aux défauts", NET_SQL_VIDE, null,
+                "SELECT AUTHORIZATION_NAME, NO_PASSWORD_INDICATOR, STATUS, USER_CLASS_NAME, INITIAL_PROGRAM_NAME, "
+                        + "LIMIT_CAPABILITIES, SPECIAL_AUTHORITIES FROM QSYS2.USER_INFO "
+                        + "WHERE AUTHORIZATION_NAME LIKE 'Q%' AND AUTHORIZATION_NAME <> 'QSECOFR' "
+                        + "AND (NO_PASSWORD_INDICATOR = 'NO' OR STATUS = '*DISABLED' OR USER_CLASS_NAME <> '*USER' "
+                        + "OR INITIAL_PROGRAM_NAME <> '*NONE' OR LIMIT_CAPABILITIES <> '*NO' "
+                        + "OR SPECIAL_AUTHORITIES <> '*NONE')",
+                "profils IBM aux valeurs par défaut (QSECOFR exclu : mot de passe obligatoire)"),
+        new CisNetCheck("4.10b", "Profils IBM utilisés comme profils de groupe", NET_SQL_VIDE, null,
+                "SELECT T01.GROUPNAME, T01.USERNAME FROM QSYS2.GROUPLIST T01 INNER JOIN QSYS2.USER_INFO T02 "
+                        + "ON T01.GROUPNAME = T02.AUTHORIZATION_NAME WHERE T02.AUTHORIZATION_NAME LIKE 'Q%' "
+                        + "AND T02.AUTHORIZATION_NAME NOT IN ('QBRMS', 'QMQMADM', 'QONDADM', 'QRDARS400', 'QRDARSADM', 'QWQADMIN')",
+                "aucun profil IBM de groupe hors exceptions"),
+        new CisNetCheck("4.11", "Profils de groupe sans mot de passe", NET_SQL_VIDE, null,
+                "SELECT DISTINCT T01.GROUPNAME FROM QSYS2.GROUPLIST T01 INNER JOIN QSYS2.USER_INFO T02 "
+                        + "ON T01.GROUPNAME = T02.AUTHORIZATION_NAME WHERE T02.NO_PASSWORD_INDICATOR = 'NO'",
+                "profils de groupe avec PASSWORD(*NONE)"),
+        new CisNetCheck("4.12", "MFA (authentification multifacteur)", NET_MANUEL, null, null,
+                "solution MFA (fournisseur ou in-house) en place, à documenter par le métier"),
+
+        // 5.2 DDM / réseau
         new CisNetCheck("5.2.4", "DDM TCP/IP Attributes (L2)", NET_SQL, null,
                 CIS_DDM_TCPIP_SQL, "LOWAUT=*ENCUSRPWD,LOWENC=*AES"),
         new CisNetCheck("5.2.1", "JOBACN (Network Job Action)", NET_SQL, null,
@@ -1021,7 +1092,7 @@ public class Hack400Pro extends JFrame {
 
     private void auditCisNetworkServices() {
         if (system == null) return;
-        log("--- CIS IBM i V7R5M0 v2.1.0 - 5.2 (Level 1) : Network services ---");
+        log("--- CIS IBM i V7R5M0 v2.1.0 - 4 à 6 (Level 1 et 2) : profils, réseau, PTF, SSH, QSECOFR ---");
         int conformes = 0, nonConformes = 0, manuel = 0, erreurs = 0;
         Connection conn = null;
         try {
@@ -1154,7 +1225,7 @@ public class Hack400Pro extends JFrame {
             }
         }
         try { if (conn != null) conn.close(); } catch (SQLException ignored) { }
-        log("[*] CIS 5.2 à 6 : " + conformes + " conformes, " + nonConformes + " non conformes, "
+        log("[*] CIS 4 à 6 : " + conformes + " conformes, " + nonConformes + " non conformes, "
                 + manuel + " à vérifier manuellement, " + erreurs + " erreurs");
     }
 
