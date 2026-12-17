@@ -719,16 +719,139 @@ public class Hack400Pro extends JFrame {
         }
     }
 
+    // --- CIS IBM i V7R5M0 v2.1.0, section 5.1.1 (Level 1) : Security System Values ---
+    // Chaque contrôle exécute la commande d'audit CIS (DSPSYSVAL) via CommandCall,
+    // puis compare la valeur courante à la valeur recommandée par le benchmark.
+    private static final int CIS_EQ = 0, CIS_SET = 1, CIS_RANGE = 2, CIS_INFO = 3;
+
+    private static final class CisSysValCheck {
+        final String id, sysVal, expected;
+        final int type, min, max;
+        CisSysValCheck(String id, String sysVal, int type, String expected, int min, int max) {
+            this.id = id; this.sysVal = sysVal; this.type = type;
+            this.expected = expected; this.min = min; this.max = max;
+        }
+    }
+
+    // EQ : égalité stricte | SET : tous les jetons attendus doivent être présents
+    // RANGE : entier dans [min, max] | INFO : affiché, vérification manuelle requise
+    private static CisSysValCheck cisEq(String id, String sv, String exp) { return new CisSysValCheck(id, sv, CIS_EQ, exp, 0, 0); }
+    private static CisSysValCheck cisSet(String id, String sv, String exp) { return new CisSysValCheck(id, sv, CIS_SET, exp, 0, 0); }
+    private static CisSysValCheck cisRange(String id, String sv, int min, int max) { return new CisSysValCheck(id, sv, CIS_RANGE, null, min, max); }
+    private static CisSysValCheck cisInfo(String id, String sv) { return new CisSysValCheck(id, sv, CIS_INFO, null, 0, 0); }
+
+    // 5.1.1.27 (QRETSVRSEC) : valeur obsolète, pas d'audit à faire -> omise
+    private static final CisSysValCheck[] CIS_L1_SYSVALS = {
+        cisEq("5.1.1.1",  "QALWOBJRST",  "*ALWPTF"),
+        cisEq("5.1.1.2",  "QATNPGM",     "*NONE"),
+        cisSet("5.1.1.3", "QAUDCTL",     "*NOQTEMP *OBJAUD *AUDLVL"),
+        cisEq("5.1.1.4",  "QAUDENDACN",  "*NOTIFY"),
+        cisEq("5.1.1.5",  "QAUDFRCLVL",  "*SYS"),
+        cisSet("5.1.1.6", "QAUDLVL",     "*AUTFAIL *CREATE *DELETE *OBJMGT *PGMFAIL *SAVRST *SECURITY *SERVICE *SYSMGT"),
+        cisEq("5.1.1.7",  "QAUDLVL2",    "*NONE"),
+        cisEq("5.1.1.8",  "QAUTOCFG",    "0"),
+        cisEq("5.1.1.9",  "QAUTORMT",    "0"),
+        cisRange("5.1.1.10", "QAUTOVRT", 1, 32500),
+        cisEq("5.1.1.11", "QCRTAUT",     "*USE"),
+        cisEq("5.1.1.12", "QDSCJOBITV",  "30"),
+        cisEq("5.1.1.13", "QDSPSGNINF",  "1"),
+        cisEq("5.1.1.14", "QFRCCVNRST",  "3"),
+        cisEq("5.1.1.15", "QINACTITV",   "30"),
+        cisEq("5.1.1.16", "QINACTMSGQ",  "*DSCJOB"),
+        cisRange("5.1.1.17", "QLMTDEVSSN", 1, 9),
+        cisEq("5.1.1.18", "QLMTSECOFR",  "0"),
+        cisEq("5.1.1.19", "QMAXSGNACN",  "2"),
+        cisEq("5.1.1.20", "QMAXSIGN",    "5"),
+        cisEq("5.1.1.21", "QPWDCHGBLK",  "24"),
+        cisEq("5.1.1.22", "QPWDEXPITV",  "45"),
+        cisEq("5.1.1.23", "QPWDEXPWRN",  "7"),
+        cisEq("5.1.1.24", "QPWDLVL",     "4"),
+        cisEq("5.1.1.25", "QPWDRQDDIF",  "2"),
+        cisSet("5.1.1.26", "QPWDRULES",  "*ALLCRTCHG *DGTLMTAJC *DGTLMTFST *DGTLMTLST *LMTPRFNAME *MAXLEN10 *MINLEN8 *REQANY3 *SPCCHRLMTAJC *SPCCHRLMTFST *SPCCHRLMTLST"),
+        cisEq("5.1.1.28", "QRMTIPL",     "0"),
+        cisEq("5.1.1.29", "QRMTSIGN",    "*VERIFY"),
+        cisEq("5.1.1.30", "QRMTSRVATR",  "0"),
+        cisEq("5.1.1.31", "QSCANFS",     "*ROOTOPNUD"),
+        cisSet("5.1.1.32", "QSCANFSCTL", "*ERRFAIL *NOWRTUPG"),
+        cisEq("5.1.1.33", "QSECURITY",   "40"),
+        cisEq("5.1.1.34", "QSHRMEMCTL",  "1"),
+        cisInfo("5.1.1.35", "QSSLCSL"),
+        cisEq("5.1.1.36", "QSSLCSLCTL",  "*OPSYS"),
+        cisEq("5.1.1.37", "QSSLPCL",     "*OPSYS"),
+        cisInfo("5.1.1.38", "QSYSLIBL"),
+        cisEq("5.1.1.39", "QUSEADPAUT",  "QUSEADPAUT"),
+        cisEq("5.1.1.40", "QVFYOBJRST",  "3"),
+        // Hors CIS : conservé de l'ancienne version
+        cisInfo("hors CIS", "QSTRUPPGM")
+    };
+
     private void auditSysVals() {
         if (system == null) return;
-        try {
-            log("--- Security system values ---");
-            String[] sysVals = {"QSECURITY", "QPWDLVL", "QMAXSIGN", "QSTRUPPGM"};
-            for (String sv : sysVals) {
-                SystemValue sVal = new SystemValue(system, sv);
-                log("[!] " + sv + " = " + sVal.getValue());
+        log("--- CIS IBM i V7R5M0 v2.1.0 - 5.1.1 (Level 1) : Security system values ---");
+        int conformes = 0, nonConformes = 0, manuel = 0, erreurs = 0;
+        for (CisSysValCheck c : CIS_L1_SYSVALS) {
+            String actual;
+            try {
+                // 1. Exécution de la commande CL d'audit du benchmark
+                CommandCall cc = new CommandCall(system);
+                cc.setThreadSafe(false);
+                if (!cc.run("DSPSYSVAL SYSVAL(" + c.sysVal + ")")) {
+                    for (AS400Message m : cc.getMessageList()) log("[-] " + m.getText());
+                }
+                // 2. Lecture de la valeur courante pour la comparaison
+                Object raw = new SystemValue(system, c.sysVal).getValue();
+                if (raw instanceof Object[]) {
+                    StringBuilder sb = new StringBuilder();
+                    for (Object o : (Object[]) raw) sb.append(o).append(' ');
+                    actual = sb.toString().trim();
+                } else {
+                    actual = String.valueOf(raw).trim();
+                }
+            } catch (Exception ex) {
+                erreurs++;
+                log("[-] CIS " + c.id + " " + c.sysVal + " : " + ex.getMessage());
+                continue;
             }
-        } catch (Exception ex) { log("[-] SysVal Error: " + ex.getMessage()); }
+
+            if (c.type == CIS_INFO) {
+                manuel++;
+                log("[i] CIS " + c.id + " " + c.sysVal + " = " + actual + " (vérification manuelle)");
+                continue;
+            }
+
+            boolean ok;
+            String attendu;
+            if (c.type == CIS_RANGE) {
+                attendu = c.min + " à " + c.max;
+                try {
+                    int v = Integer.parseInt(actual);
+                    ok = v >= c.min && v <= c.max;
+                } catch (NumberFormatException e) {
+                    ok = false;
+                }
+            } else if (c.type == CIS_SET) {
+                attendu = c.expected;
+                java.util.Set<String> presentes = new java.util.HashSet<>(
+                        java.util.Arrays.asList(actual.toUpperCase().split("\\s+")));
+                ok = true;
+                for (String t : c.expected.split("\\s+")) {
+                    if (!presentes.contains(t)) { ok = false; break; }
+                }
+            } else {
+                attendu = c.expected;
+                ok = actual.equalsIgnoreCase(c.expected);
+            }
+
+            if (ok) {
+                conformes++;
+                log("[+] CIS " + c.id + " " + c.sysVal + " = " + actual + " (conforme)");
+            } else {
+                nonConformes++;
+                log("[!] CIS " + c.id + " " + c.sysVal + " = " + actual + " (attendu : " + attendu + ")");
+            }
+        }
+        log("[*] CIS 5.1.1 : " + conformes + " conformes, " + nonConformes + " non conformes, "
+                + manuel + " à vérifier manuellement, " + erreurs + " erreurs");
     }
 
 
