@@ -860,14 +860,23 @@ public class Hack400Pro extends JFrame {
     // NET_SQL_VIDE : requête SQL ; conforme si aucune ligne n'est retournée
     // NET_CL       : commande CL exécutée (DSPCFGL...) ; résultat à vérifier manuellement
     // NET_MANUEL   : procédure manuelle du benchmark (F4, CALL...), rien n'est exécuté
-    private static final int NET_SQL = 0, NET_SQL_VIDE = 1, NET_CL = 2, NET_MANUEL = 3;
+    // NET_SQL_TOUTES : chaque ligne doit avoir GRP_LVL = GRP_IBMLVL, et le nombre de lignes = count
+    // NET_SSH / NET_SSH_ANY : directive de sshd_config lue dans l'IFS (QSYS2.IFS_READ)
+    //   attendu : valeur exacte, "<=N", "A..B" ; NET_SSH_ANY : une des directives "cle" présente
+    private static final int NET_SQL = 0, NET_SQL_VIDE = 1, NET_CL = 2, NET_MANUEL = 3,
+            NET_SQL_TOUTES = 4, NET_SSH = 5, NET_SSH_ANY = 6;
+
+    private static final String SSHD_CONFIG = "/QOpenSys/QIBM/UserData/SC1/OpenSSH/etc/sshd_config";
 
     private static final class CisNetCheck {
-        final String id, titre, cl, sql, attendu;
+        final String id, titre, cl, sql, attendu, cle;
         final int type;
         CisNetCheck(String id, String titre, int type, String cl, String sql, String attendu) {
+            this(id, titre, type, cl, sql, attendu, null);
+        }
+        CisNetCheck(String id, String titre, int type, String cl, String sql, String attendu, String cle) {
             this.id = id; this.titre = titre; this.type = type;
-            this.cl = cl; this.sql = sql; this.attendu = attendu;
+            this.cl = cl; this.sql = sql; this.attendu = attendu; this.cle = cle;
         }
     }
 
@@ -916,6 +925,8 @@ public class Hack400Pro extends JFrame {
 
     // 5.2.4 (L2), 5.2.5/5.2.6 (NFS, L1/L2), 5.2.10/5.2.11 (CHGTELNA/CHGFTPA) : voir la procédure
     private static final CisNetCheck[] CIS_L1_NETWORK = {
+        new CisNetCheck("5.2.4", "DDM TCP/IP Attributes (L2)", NET_SQL, null,
+                CIS_DDM_TCPIP_SQL, "LOWAUT=*ENCUSRPWD,LOWENC=*AES"),
         new CisNetCheck("5.2.1", "JOBACN (Network Job Action)", NET_SQL, null,
                 "SELECT JOB_ACTION FROM QSYS2.NET_ATTR", "JOB_ACTION=*REJECT"),
         new CisNetCheck("5.2.2", "DDM Remote Configuration List (SNA) - SECURELOC", NET_CL,
@@ -937,7 +948,75 @@ public class Hack400Pro extends JFrame {
         new CisNetCheck("5.2.12", "SMTP Mail Relay", NET_MANUEL, null, null,
                 "CHGSMTPA : ALWRLY(*NONE) et ALWAUTH non *RELAY/*LCLRLY"),
         new CisNetCheck("5.2.13", "SNMP Access", NET_MANUEL, null, null,
-                "CHGSNMPA : ALWSNMPV3(*V3ONLY)")
+                "CHGSNMPA : ALWSNMPV3(*V3ONLY)"),
+
+        // 5.3 IBM i NetServer
+        // 5.3.1 Guest profile (*NONE), 5.3.3 SMB signing (MSGAUT *REQUIRED), 5.3.4 SMB flags (0000000000000100),
+        // 5.3.6 Browse interval (L2), 5.3.7 Malware (IFS) : lecture via GO NETS / QZLSMAINT, pas de readback headless
+        new CisNetCheck("5.3.1", "NetServer Guest Profile = *NONE (GO NETS)", NET_MANUEL, null, null,
+                "GUESTPRF = *NONE"),
+        new CisNetCheck("5.3.3", "NetServer SMB Signing = *REQUIRED (GO NETS)", NET_MANUEL, null, null,
+                "MSGAUT = *REQUIRED"),
+        new CisNetCheck("5.3.4", "NetServer SMBv2 (flags QPCSMPRT)", NET_MANUEL, null, null,
+                "CALL QZLSMAINT PARM('40' '0') puis flags = 0000000000000100"),
+        new CisNetCheck("5.3.5a", "NetServer Shares : aucun partage sur la racine /", NET_SQL_VIDE, null,
+                "SELECT SHARE FROM QSYS2.SHARE_INFO WHERE SHARE_TYPE = 'FILE' AND CAST(PATH_NAME AS VARCHAR(500)) = '/'",
+                "aucun partage sur /"),
+        new CisNetCheck("5.3.5b", "QPWFSERVER : *PUBLIC = *EXCLUDE", NET_SQL, null,
+                "SELECT AUTL, USER_NAME, OBJ_AUTH FROM QSYS2.AUTL_USERS WHERE AUTL = 'QPWFSERVER' AND USER_NAME = '*PUBLIC'",
+                "OBJ_AUTH=*EXCLUDE"),
+        new CisNetCheck("5.3.6", "NetServer Browse Interval = 0 (L2, GO NETS)", NET_MANUEL, null, null,
+                "BROWSEITV = *NONE (0)"),
+        new CisNetCheck("5.3.7", "Malware Defenses (IFS)", NET_MANUEL, null, null,
+                "évaluation antivirus / QSCANFS / QSCANFSCTL"),
+
+        // 5.4 SSH : directives de /QOpenSys/QIBM/UserData/SC1/OpenSSH/etc/sshd_config (lues via QSYS2.IFS_READ)
+        new CisNetCheck("5.4.1", "SSH server protocol 2", NET_SSH, null, null, "2", "Protocol"),
+        new CisNetCheck("5.4.2", "SSH banner", NET_SSH, null, null,
+                "/QOpenSys/QIBM/UserData/SC1/OpenSSH/etc/ssh_banner", "Banner"),
+        new CisNetCheck("5.4.3", "SSH HostbasedAuthentication = no", NET_SSH, null, null, "no", "HostbasedAuthentication"),
+        new CisNetCheck("5.4.4", "SSH UsePrivilegeSeparation = yes (obsolète depuis OpenSSH 7.5)", NET_SSH, null, null,
+                "yes", "UsePrivilegeSeparation"),
+        new CisNetCheck("5.4.5", "SSH MaxAuthTries <= 4", NET_SSH, null, null, "<=4", "MaxAuthTries"),
+        new CisNetCheck("5.4.6a", "SSH ClientAliveCountMax = 0", NET_SSH, null, null, "0", "ClientAliveCountMax"),
+        new CisNetCheck("5.4.6b", "SSH ClientAliveInterval entre 1 et 300", NET_SSH, null, null, "1..300", "ClientAliveInterval"),
+        new CisNetCheck("5.4.7", "SSH Ciphers = aes256-ctr,aes192-ctr,aes128-ctr", NET_SSH, null, null,
+                "aes256-ctr,aes192-ctr,aes128-ctr", "Ciphers"),
+        new CisNetCheck("5.4.8", "SSH AllowUsers/AllowGroups/DenyUsers/DenyGroups (au moins un)", NET_SSH_ANY, null, null,
+                "une directive présente", "AllowUsers|AllowGroups|DenyUsers|DenyGroups"),
+
+        // 5.5 Patch management : PTF groups courants
+        new CisNetCheck("5.5.1", "PTF groups SF99958/SF99955/SF99952/SF99959 au niveau courant", NET_SQL_TOUTES, null,
+                "SELECT GRP_ID, GRP_CRNCY, GRP_LVL, GRP_IBMLVL FROM SYSTOOLS.GRPPTFCUR "
+                        + "WHERE GRP_ID IN ('SF99958', 'SF99955', 'SF99952', 'SF99959')",
+                "GRP_LVL=GRP_IBMLVL;count=4"),
+
+        // 5.6 SST : DSPSSTSECA (écran interactif), vérification manuelle
+        new CisNetCheck("5.6.1", "SST password expiration interval = 365", NET_MANUEL, null, null,
+                "DSPSSTSECA : PWDEXPITV = 365"),
+        new CisNetCheck("5.6.2", "SST maximum sign-on attempts = 5", NET_MANUEL, null, null,
+                "DSPSSTSECA : MAXSGN = 5"),
+        new CisNetCheck("5.6.3", "SST duplicate password control = 18", NET_MANUEL, null, null,
+                "DSPSSTSECA : DUPPWDCTL = 18"),
+        new CisNetCheck("5.6.4", "SST password level = 3", NET_MANUEL, null, null,
+                "DSPSSTSECA : SSTPWDLVL = 3"),
+        new CisNetCheck("5.6.5", "SST allow add of digital certificates = *NO", NET_MANUEL, null, null,
+                "DSPSSTSECA : ADDDIGCERT = *NO"),
+        new CisNetCheck("5.6.6", "SST IDs et privilèges (DSPSSTUSR)", NET_MANUEL, null, null,
+                "pas de compte SST partagé ni IBM par défaut actif, moindre privilège"),
+        new CisNetCheck("5.6.7", "SST allow change of security related system values = *NO", NET_MANUEL, null, null,
+                "DSPSSTSECA : SECSYSVAL = *NO"),
+        new CisNetCheck("5.6.8", "SST password rules", NET_MANUEL, null, null,
+                "DSPSSTSECA : règles conformes au benchmark (CHGSSTSECA PWDRULES)"),
+        new CisNetCheck("5.6.9", "SST add/remove password exit programs = *NO", NET_MANUEL, null, null,
+                "DSPSSTSECA : PWDEXITPGM = *NO"),
+
+        // 6 QSECOFR
+        new CisNetCheck("6.1", "QSECOFR STATUS = *DISABLED", NET_SQL, "DSPUSRPRF USRPRF(QSECOFR)",
+                "SELECT STATUS FROM QSYS2.USER_INFO WHERE AUTHORIZATION_NAME = 'QSECOFR'", "STATUS=*DISABLED"),
+        new CisNetCheck("6.2", "QSECOFR n'est pas un profil de groupe", NET_SQL_VIDE, "DSPUSRPRF USRPRF(QSECOFR) TYPE(*GRPMBR)",
+                "SELECT GROUP_PROFILE_NAME FROM QSYS2.GROUP_PROFILE_ENTRIES WHERE GROUP_PROFILE_NAME = 'QSECOFR'",
+                "QSECOFR sans membres")
     };
 
     private void auditCisNetworkServices() {
@@ -950,26 +1029,85 @@ public class Hack400Pro extends JFrame {
         } catch (Exception ex) {
             log("[-] Connexion JDBC impossible : " + ex.getMessage());
         }
+        java.util.List<String> sshd = (conn == null) ? null : lireSshdConfig(conn);
         for (CisNetCheck c : CIS_L1_NETWORK) {
             try {
+                // Commande CL d'audit du benchmark, exécutée avant la vérification
+                if (c.cl != null) {
+                    CommandCall cc = new CommandCall(system);
+                    cc.setThreadSafe(false);
+                    if (!cc.run(c.cl)) {
+                        for (AS400Message m : cc.getMessageList()) log("[-] " + m.getText());
+                    }
+                }
                 if (c.type == NET_MANUEL) {
                     manuel++;
                     log("[i] CIS " + c.id + " " + c.titre + " : " + c.attendu + " (vérification manuelle)");
                     continue;
                 }
                 if (c.type == NET_CL) {
-                    CommandCall cc = new CommandCall(system);
-                    cc.setThreadSafe(false);
-                    if (!cc.run(c.cl)) {
-                        for (AS400Message m : cc.getMessageList()) log("[-] " + m.getText());
-                    }
                     manuel++;
                     log("[i] CIS " + c.id + " " + c.titre + " : commande exécutée, attendu : " + c.attendu + " (vérification manuelle)");
                     continue;
                 }
+                if (c.type == NET_SSH || c.type == NET_SSH_ANY) {
+                    if (sshd == null) throw new SQLException("lecture de sshd_config impossible");
+                    String[] cles = c.cle.split("\\|");
+                    String ligneTrouvee = null;
+                    for (String ligne : sshd) {
+                        String mot = ligne.split("\\s+", 2)[0];
+                        for (String k : cles) {
+                            if (mot.equalsIgnoreCase(k)) { ligneTrouvee = ligne; break; }
+                        }
+                        if (ligneTrouvee != null) break;
+                    }
+                    if (c.type == NET_SSH_ANY) {
+                        if (ligneTrouvee != null) {
+                            conformes++;
+                            log("[+] CIS " + c.id + " " + c.titre + " : " + ligneTrouvee + " (conforme)");
+                        } else {
+                            nonConformes++;
+                            log("[!] CIS " + c.id + " " + c.titre + " : aucune directive trouvée (attendu : " + c.attendu + ")");
+                        }
+                    } else {
+                        String valeur = "(absent)";
+                        if (ligneTrouvee != null) {
+                            String[] mots = ligneTrouvee.split("\\s+", 2);
+                            valeur = mots.length > 1 ? mots[1].trim() : "";
+                        }
+                        if (ligneTrouvee != null && cisValeurDans(valeur, c.attendu)) {
+                            conformes++;
+                            log("[+] CIS " + c.id + " " + c.titre + " : " + cles[0] + " = " + valeur + " (conforme)");
+                        } else {
+                            nonConformes++;
+                            log("[!] CIS " + c.id + " " + c.titre + " : " + cles[0] + " = " + valeur + " (attendu : " + c.attendu + ")");
+                        }
+                    }
+                    continue;
+                }
                 if (conn == null) throw new SQLException("connexion JDBC indisponible");
                 try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(c.sql)) {
-                    if (c.type == NET_SQL_VIDE) {
+                    if (c.type == NET_SQL_TOUTES) {
+                        // attendu : "COL_A=COL_B;count=N" -> toutes les lignes égales, nombre de lignes = N
+                        String[] parts = c.attendu.split(";");
+                        String[] colonnes = parts[0].split("=", 2);
+                        int attendusLignes = Integer.parseInt(parts[1].split("=", 2)[1]);
+                        int lignes = 0, mauvaises = 0;
+                        while (rs.next()) {
+                            lignes++;
+                            String a = rs.getString(colonnes[0]);
+                            String b = rs.getString(colonnes[1]);
+                            if (a == null || b == null || !a.trim().equalsIgnoreCase(b.trim())) mauvaises++;
+                        }
+                        if (lignes == attendusLignes && mauvaises == 0) {
+                            conformes++;
+                            log("[+] CIS " + c.id + " " + c.titre + " : " + lignes + " groupe(s) au niveau courant (conforme)");
+                        } else {
+                            nonConformes++;
+                            log("[!] CIS " + c.id + " " + c.titre + " : " + lignes + " ligne(s) trouvée(s), "
+                                    + mauvaises + " non à jour (attendu : " + attendusLignes + " groupes à jour)");
+                        }
+                    } else if (c.type == NET_SQL_VIDE) {
                         int lignes = 0;
                         String premiere = null;
                         while (rs.next()) {
@@ -1016,8 +1154,49 @@ public class Hack400Pro extends JFrame {
             }
         }
         try { if (conn != null) conn.close(); } catch (SQLException ignored) { }
-        log("[*] CIS 5.2 : " + conformes + " conformes, " + nonConformes + " non conformes, "
+        log("[*] CIS 5.2 à 6 : " + conformes + " conformes, " + nonConformes + " non conformes, "
                 + manuel + " à vérifier manuellement, " + erreurs + " erreurs");
+    }
+
+    // Lit sshd_config dans l'IFS et renvoie les lignes utiles (sans commentaires ni lignes vides), ou null
+    private java.util.List<String> lireSshdConfig(Connection conn) {
+        java.util.List<String> lignes = new java.util.ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM TABLE(QSYS2.IFS_READ(?)) X")) {
+            ps.setString(1, SSHD_CONFIG);
+            try (ResultSet rs = ps.executeQuery()) {
+                java.sql.ResultSetMetaData md = rs.getMetaData();
+                int colLigne = md.getColumnCount();
+                for (int i = 1; i <= md.getColumnCount(); i++) {
+                    if ("LINE".equalsIgnoreCase(md.getColumnLabel(i))) colLigne = i;
+                }
+                while (rs.next()) {
+                    String l = rs.getString(colLigne);
+                    if (l == null) continue;
+                    l = l.trim();
+                    if (l.isEmpty() || l.startsWith("#")) continue;
+                    lignes.add(l);
+                }
+            }
+            return lignes;
+        } catch (SQLException ex) {
+            log("[-] Lecture de sshd_config impossible (QSYS2.IFS_READ) : " + ex.getMessage());
+            return null;
+        }
+    }
+
+    // attendu : valeur exacte, "<=N" ou "A..B" (entiers)
+    private static boolean cisValeurDans(String valeur, String attendu) {
+        if (attendu.startsWith("<=") || attendu.contains("..")) {
+            try {
+                int v = Integer.parseInt(valeur.trim());
+                if (attendu.startsWith("<=")) return v <= Integer.parseInt(attendu.substring(2).trim());
+                String[] b = attendu.split("\\.\\.");
+                return v >= Integer.parseInt(b[0].trim()) && v <= Integer.parseInt(b[1].trim());
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+        return valeur.trim().equalsIgnoreCase(attendu);
     }
 
 
