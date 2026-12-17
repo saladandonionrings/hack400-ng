@@ -785,11 +785,50 @@ public class Hack400Pro extends JFrame {
         cisInfo("hors CIS", "QSTRUPPGM")
     };
 
+    // 5.1.2 (Level 2) : valeurs plus strictes que le L1 pour plusieurs variables.
+    // L1 et L2 sont des cibles alternatives : sur un système L2, les contrôles L1 dont la valeur
+    // diffère apparaissent en écart, et réciproquement.
+    private static final CisSysValCheck[] CIS_L2_SYSVALS = {
+        cisEq("5.1.2.1",  "QALWOBJRST",  "*NONE"),
+        cisEq("5.1.2.2",  "QALWUSRDMN",  "QTEMP"),
+        cisSet("5.1.2.3", "QAUDCTL",     "*OBJAUD *AUDLVL"),
+        cisEq("5.1.2.4",  "QAUDENDACN",  "*PWRDWNSYS"),
+        cisEq("5.1.2.5",  "QAUDFRCLVL",  "1"),
+        cisEq("5.1.2.6",  "QAUTOVRT",    "0"),
+        cisEq("5.1.2.7",  "QCRTAUT",     "*EXCLUDE"),
+        cisEq("5.1.2.8",  "QCRTOBJAUD",  "*ALL"),
+        cisEq("5.1.2.9",  "QDSCJOBITV",  "15"),
+        cisEq("5.1.2.10", "QFRCCVNRST",  "7"),
+        cisEq("5.1.2.11", "QINACTITV",   "15"),
+        cisEq("5.1.2.12", "QINACTMSGQ",  "*ENDJOB"),
+        cisEq("5.1.2.13", "QLMTDEVSSN",  "1"),
+        cisEq("5.1.2.14", "QLMTSECOFR",  "1"),
+        cisEq("5.1.2.15", "QMAXSGNACN",  "3"),
+        cisEq("5.1.2.16", "QMAXSIGN",    "3"),
+        cisEq("5.1.2.17", "QPWDCHGBLK",  "99"),
+        cisEq("5.1.2.18", "QPWDEXPITV",  "365"),
+        cisEq("5.1.2.19", "QPWDRQDDIF",  "1"),
+        cisSet("5.1.2.20", "QPWDRULES",  "*ALLCRTCHG *LMTPRFNAME *MAXLEN128 *MINLEN14 *REQANY3"),
+        // 5.1.2.21 : *REGFAC ou *NONE, ou un programme enregistré au point de sortie QIBM_QSY_VLD_PASSWRD (manuel)
+        cisInfo("5.1.2.21", "QPWDVLDPGM"),
+        cisEq("5.1.2.22", "QRMTSIGN",    "*FRCSIGNON"),
+        cisEq("5.1.2.23", "QSECURITY",   "50"),
+        cisEq("5.1.2.24", "QSHRMEMCTL",  "0"),
+        cisEq("5.1.2.25", "QVFYOBJRST",  "5")
+    };
+
+    private static CisSysValCheck[] cisTousSysVals() {
+        CisSysValCheck[] r = java.util.Arrays.copyOf(CIS_L1_SYSVALS, CIS_L1_SYSVALS.length + CIS_L2_SYSVALS.length);
+        System.arraycopy(CIS_L2_SYSVALS, 0, r, CIS_L1_SYSVALS.length, CIS_L2_SYSVALS.length);
+        return r;
+    }
+
     private void auditSysVals() {
         if (system == null) return;
-        log("--- CIS IBM i V7R5M0 v2.1.0 - 5.1.1 (Level 1) : Security system values ---");
+        log("--- CIS IBM i V7R5M0 v2.1.0 - 5.1.1 (Level 1) et 5.1.2 (Level 2) : Security system values ---");
+        log("[i] L1 et L2 sont des cibles alternatives : les écarts sur les lignes L1 ou L2 sont attendus selon le niveau visé");
         int conformes = 0, nonConformes = 0, manuel = 0, erreurs = 0;
-        for (CisSysValCheck c : CIS_L1_SYSVALS) {
+        for (CisSysValCheck c : cisTousSysVals()) {
             String actual;
             try {
                 // 1. Exécution de la commande CL d'audit du benchmark
@@ -1010,6 +1049,8 @@ public class Hack400Pro extends JFrame {
                 CIS_FUNCTION_USAGE_SQL, "aucune fonction ALLOWED"),
         new CisNetCheck("5.2.5", "NFS Shares (ANON=-1)", NET_MANUEL, null, null,
                 "CALL QZNFRTVE puis vérifier ANON=4294967295(*NONE) sur chaque export"),
+        new CisNetCheck("5.2.6", "NFS Shares (L2) : NFSv4 + RPCSEC_GSS Kerberos, ou NFS désactivé", NET_MANUEL, null, null,
+                "CALL QZNFRTVE puis vérifier VERS=4, SEC=KRB5 sur chaque export"),
         new CisNetCheck("5.2.9", "Intrusion Detection", NET_MANUEL, null, null,
                 "revue des politiques IDS avec l'équipe sécurité réseau"),
         new CisNetCheck("5.2.10", "Telnet - ALWSSL", NET_MANUEL, null, null,
